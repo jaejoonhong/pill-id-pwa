@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1, viewport-fit=cover"/>
+<title>알약 식별 PWA</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1976d2"/>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Noto Sans KR',sans-serif;margin:12px}
+h1{font-size:20px;margin:0 0 10px}.row{display:flex;gap:8px;flex-wrap:wrap}
+.col{flex:1 1 240px}button{padding:10px 12px;background:#1976d2;color:#fff;border:0;border-radius:8px;font-weight:600}
+input{width:100%;padding:8px;border:1px solid #ccc;border-radius:8px}
+img.preview{max-width:240px;max-height:240px;border:1px solid #ddd;border-radius:8px;margin-top:6px}
+.card{border:1px solid #e7e7e7;border-radius:10px;padding:10px;margin:8px 0}.muted{color:#666;font-size:13px}
+pre{background:#fafafa;border:1px solid #eee;border-radius:8px;padding:10px;white-space:pre-wrap;max-height:240px;overflow:auto}
+</style></head>
+<body>
+<h1>알약 식별 (iPhone 설치형)</h1>
+<p class="muted">첫 실행 때 OCR 리소스를 내려받아 캐시에 저장합니다. 이후엔 오프라인에서도 작동합니다.</p>
+<div class="row">
+  <div class="col"><label>앞면 사진</label><input type="file" id="front" accept="image/*" capture="environment"/><img id="frontPrev" class="preview"/></div>
+  <div class="col"><label>뒷면 사진</label><input type="file" id="back" accept="image/*" capture="environment"/><img id="backPrev" class="preview"/></div>
+</div>
+<div class="row" style="margin-top:10px">
+  <button id="ocrBtn">OCR 자동 실행 (앞+뒤)</button>
+  <button id="analyzeBtn">색상·형태 자동분석</button>
+  <button id="searchBtn">식약처 API로 후보 조회</button>
+</div>
+<div class="row">
+  <div class="col"><label>앞면 OCR</label><input id="frontTxt" placeholder="앞면 텍스트"/></div>
+  <div class="col"><label>뒷면 OCR</label><input id="backTxt" placeholder="뒷면 텍스트"/></div>
+</div>
+<div class="row">
+  <div class="col"><label>자동 색상</label><input id="colorAuto" placeholder="예: 하양·노랑·회색·핑크·갈색·붉은색·파랑·초록"/></div>
+  <div class="col"><label>자동 형태</label><input id="shapeAuto" placeholder="예: 원형·타원형·캡슐형"/></div>
+</div>
+<div class="card">
+  <label>식약처 API Key</label><input id="apiKey" placeholder="(선택) 개인 ServiceKey를 붙여넣으세요"/>
+  <div class="muted">※ API 조회는 네트워크 필요. OCR은 오프라인 가능.</div>
+</div>
+<h3>후보 결과</h3><div id="results"></div>
+<h4>로그</h4><pre id="log"></pre>
+<script>
+if('serviceWorker' in navigator){navigator.serviceWorker.register('./service-worker.js');}
+const OCR_ASSETS={js:"https://cdn.jsdelivr.net/npm/tesseract.js@2.1.5/dist/tesseract.min.js",worker:"https://cdn.jsdelivr.net/npm/tesseract.js@2.1.5/dist/worker.min.js",core:"https://cdn.jsdelivr.net/npm/tesseract.js-core@2.2.0/tesseract-core.wasm.js",eng:"https://tessdata.projectnaptha.com/4.0.0/eng.traineddata.gz",kor:"https://tessdata.projectnaptha.com/4.0.0/kor.traineddata.gz"};
+function log(m){document.getElementById('log').textContent+="
+"+m;}
+async function preloadOCR(){if(!navigator.serviceWorker?.controller){log("SW 초기화 중… 새로고침 필요할 수 있음"); return;}navigator.serviceWorker.controller.postMessage({type:'CACHE_OCR',urls:Object.values(OCR_ASSETS)});}
+let frontFile=null,backFile=null;front.onchange=e=>{frontFile=e.target.files[0];frontPrev.src=frontFile?URL.createObjectURL(frontFile):''};back.onchange=e=>{backFile=e.target.files[0];backPrev.src=backFile?URL.createObjectURL(backFile):''};
+async function toCanvas(file){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{const c=document.createElement('canvas');const s=Math.min(1,1200/img.width);c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);const ctx=c.getContext('2d');ctx.drawImage(img,0,0,c.width,c.height);res([c,ctx]);};img.onerror=rej;img.src=URL.createObjectURL(file);});}
+function rgbAvg(c,ctx){const d=ctx.getImageData(0,0,c.width,c.height).data;let r=0,g=0,b=0,n=0;for(let i=0;i<d.length;i+=24){r+=d[i];g+=d[i+1];b+=d[i+2];n++;}if(!n)return null;return{r:Math.round(r/n),g:Math.round(g/n),b:Math.round(b/n)};}
+function matchColor(rgb){if(!rgb)return'';const pal=[{n:'하양',c:[245,245,245]},{n:'노랑',c:[240,220,80]},{n:'회색',c:[150,150,150]},{n:'핑크',c:[240,180,200]},{n:'갈색',c:[140,100,80]},{n:'붉은색',c:[200,60,60]},{n:'파랑',c:[60,100,180]},{n:'초록',c:[60,140,80]}];let best='',min=1e9;for(const p of pal){const d=Math.hypot(rgb.r-p.c[0],rgb.g-p.c[1],rgb.b-p.c[2]);if(d<min){min=d;best=p.n;}}return best;}
+function estShape(c,ctx){const w=c.width,h=c.height,d=ctx.getImageData(0,0,w,h).data;let minx=w,miny=h,maxx=0,maxy=0,found=false;for(let y=0;y<h;y++){for(let x=0;x<w;x++){const i=(y*w+x)*4;const v=0.3*d[i]+0.59*d[i+1]+0.11*d[i+2];if(v<240){found=true;if(x<minx)minx=x;if(y<miny)miny=y;if(x>maxx)maxx=x;if(y>maxy)maxy=y;}}}if(!found)return'알수없음';const bw=maxx-minx+1,bh=maxy-miny+1,asp=bw/bh;if(asp>1.8||asp<0.55)return'캡슐형';if(asp>1.2||asp<0.83)return'타원형';return'원형';}
+function normText(s){return(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');}
+function substringScore(q,t){if(!q||!t)return 0;q=normText(q);t=normText(t);if(!q||!t)return 0;if(t.includes(q))return Math.min(1,q.length/Math.max(6,t.length));const toks=q.match(/[A-Z0-9]+/g)||[];let hit=0;for(const tok of toks){if(t.includes(tok))hit+=Math.min(1,tok.length/Math.max(3,q.length));}return Math.min(1,hit);}
+function colorScore(userColor,item){if(!userColor)return 0;const txt=((item.COLOR_CLASS1||item.color_class1||'')+' '+(item.COLOR_CLASS2||item.color_class2||'')).trim();if(!txt)return 0;return txt.includes(userColor.trim())?1:0;}
+function shapeScore(userShape,item){if(!userShape)return 0;const cand=(item.DRUG_SHAPE||item.drug_shape||item.SHAPE||item.shape||'').trim();if(!cand)return 0;if(userShape.includes('캡슐')&&cand.includes('캡슐'))return 1;if(userShape.includes('원')&&/원|타원/.test(cand))return .7;if(userShape.includes('정제')&&/정제|원|타원/.test(cand))return .5;return 0;}
+function computeScore(item,frontText,backText,userColor,userShape){const pf=item.PRINT_FRONT||item.print_front||'';const pb=item.PRINT_BACK||item.print_back||'';const inName=item.ITEM_NAME||item.item_name||'';const ts=Math.max(Math.max(substringScore(frontText,pf),substringScore(frontText,inName)),Math.max(substringScore(backText,pb),substringScore(backText,inName)));return .7*ts+.2*colorScore(userColor,item)+.1*shapeScore(userShape,item);}
+let TESS_READY=false;async function loadTesseract(){if(window.Tesseract){TESS_READY=true;return;}log("Tesseract 로딩…(최초 1회)");await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src=OCR_ASSETS.js;s.onload=resolve;s.onerror=()=>reject(new Error('tesseract.js 로딩 실패'));document.head.appendChild(s);});TESS_READY=true;log("Tesseract 로드 완료");}
+async function ocr(file,label){if(!file)return'';if(!TESS_READY)await loadTesseract();log(label+' OCR 시작');try{const worker=await Tesseract.createWorker({workerPath:OCR_ASSETS.worker,corePath:OCR_ASSETS.core,langPath:"https://tessdata.projectnaptha.com/4.0.0",logger:m=>{}});await worker.loadLanguage('eng+kor');await worker.initialize('eng+kor');const {data:{text}}=await worker.recognize(file);await worker.terminate();const out=(text||'').replace(/\s+/g,' ').trim();log(label+' OCR 완료: '+out);return out;}catch(e){log(label+' OCR 실패: '+e.message);alert('OCR 실패: '+e.message);return'';}}
+ocrBtn.onclick=async()=>{await preloadOCR();const f=front.files[0]?await ocr(front.files[0],'앞면'):'';const b=back.files[0]?await ocr(back.files[0],'뒷면'):'';frontTxt.value=f;backTxt.value=b;};
+analyzeBtn.onclick=async()=>{let rgb=null,shape='알수없음';if(front.files[0]){const [c,ctx]=await toCanvas(front.files[0]);rgb=rgbAvg(c,ctx)||rgb;shape=estShape(c,ctx);}if(!rgb&&back.files[0]){const [c,ctx]=await toCanvas(back.files[0]);rgb=rgbAvg(c,ctx)||rgb;if(shape==='알수없음')shape=estShape(c,ctx);}colorAuto.value=matchColor(rgb);shapeAuto.value=shape;log('색상/형태 분석 완료');};
+searchBtn.onclick=async()=>{const key=apiKey.value.trim();const name=(frontTxt.value||backTxt.value||'').trim();const color=(colorAuto.value||'').trim();const shape=(shapeAuto.value||'').trim();if(!key){alert('식약처 API Key를 입력하세요.');return;}let url=`https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService02/getMdcinGrnIdntfcInfoList?serviceKey=${encodeURIComponent(key)}&_type=json&numOfRows=30`;if(name)url+=`&item_name=${encodeURIComponent(name)}`;if(color)url+=`&color_class1=${encodeURIComponent(color)}`;if(shape)url+=`&shape_code=${encodeURIComponent(shape)}`;log('API 요청: '+url);try{const r=await fetch(url);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();const raw=j?.response?.body?.items?.item||[];const items=Array.isArray(raw)?raw:(raw?[raw]:[]);const scored=items.map(it=>({score:computeScore(it,frontTxt.value,backTxt.value,colorAuto.value,shapeAuto.value),it})).sort((a,b)=>b.score-a.score);render(scored);}catch(e){log('API 실패: '+e.message);alert('API 실패: '+e.message);}};
+function render(scored){const c=document.getElementById('results');c.innerHTML='';if(!scored.length){c.innerHTML='<p>후보 없음</p>';return;}for(const {score,it} of scored){const d=document.createElement('div');d.className='card';const name=it.ITEM_NAME||it.item_name||'(이름 없음)';const entp=it.ENTP_NAME||it.entp_name||'';const pf=it.PRINT_FRONT||it.print_front||'';const pb=it.PRINT_BACK||it.print_back||'';const c1=it.COLOR_CLASS1||it.color_class1||'';const c2=it.COLOR_CLASS2||it.color_class2||'';const shape=it.DRUG_SHAPE||it.drug_shape||it.SHAPE||it.shape||'';d.innerHTML=`<strong>${name}</strong> <small>(유사도 ${score.toFixed(3)})</small><div class="muted">제조사 ${entp}</div><div class="muted">인쇄 [앞] ${pf||'-'} / [뒤] ${pb||'-'}</div><div class="muted">색상 ${[c1,c2].filter(Boolean).join(' ')||'-'} · 형태 ${shape||'-'}</div>`;const imgUrl=it.ITEM_SEQ?`https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/${it.ITEM_SEQ}`:null;if(imgUrl){const img=new Image();img.src=imgUrl;img.style.maxWidth='120px';img.style.marginTop='6px';d.appendChild(img);}c.appendChild(d);}}
+</script>
+</body></html>

@@ -1,0 +1,6 @@
+const APP_CACHE='pillid-v1';
+const SHELL=['./','./index.html','./manifest.json','./icons/icon-192.png','./icons/icon-512.png'];
+self.addEventListener('install',e=>{e.waitUntil(caches.open(APP_CACHE).then(c=>c.addAll(SHELL))); self.skipWaiting();});
+self.addEventListener('activate',e=>{self.clients.claim()});
+self.addEventListener('message',async e=>{if(e.data&&e.data.type==='CACHE_OCR'){const urls=e.data.urls||[];const c=await caches.open(APP_CACHE);await Promise.all(urls.map(u=>c.add(u).catch(()=>null)));}});
+self.addEventListener('fetch',e=>{const url=new URL(e.request.url);e.respondWith((async()=>{const c=await caches.open(APP_CACHE);const hit=await c.match(e.request);if(hit) return hit; try{const r=await fetch(e.request,{mode:'cors'});if(r.ok&&(url.origin===location.origin||/tesseract|tessdata/.test(url.href))){c.put(e.request,r.clone());}return r;}catch(err){const cached=await c.match(url.origin===location.origin?'./index.html':e.request);return cached||new Response('오프라인입니다.',{status:503});}})());});
